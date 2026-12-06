@@ -1,0 +1,127 @@
+# SPDX-FileCopyrightText: 2026 ShakeWM's Contributors
+# SPDX-License-Identifier: BSD-2-Clause OR ISC
+
+name: Sync Nix Binary Cache
+
+on:
+  schedule:
+    - cron: "35 * * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional ShakeWM release tag (e.g. v0.5.0); defaults to latest"
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: pages-nix
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve Latest Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.rel.outputs.tag }}
+    steps:
+      - name: Resolve latest ShakeWM tag
+        id: rel
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$(gh release view --repo Leitwolf11/ShakeWM --json tagName --jq '.tagName')"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build & Sign Nix Output (${{ matrix.system }})
+    needs: [resolve]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@e50d5f73bfe71c2dd0aa4218de8f4afa59f8f81d # v16
+
+      - name: Build ShakeWM flake output and export signed NAR
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          NIX_KEY: ${{ secrets.NIX_SIGNING_PRIVATE_KEY }}
+        run: |
+          OUT_PATH="$(nix build "github:Leitwolf11/ShakeWM/${TAG}#shakewm" --no-link --print-out-paths)"
+          printf "%s" "$NIX_KEY" > /tmp/nix-signing.key
+          chmod 600 /tmp/nix-signing.key
+          nix store sign --key-file /tmp/nix-signing.key "$OUT_PATH"
+          mkdir -p cache
+          nix copy --no-recursive --to "file://${PWD}/cache?compression=xz" "$OUT_PATH"
+          rm -f /tmp/nix-signing.key
+
+      - name: Upload signed cache slice
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nix-cache-${{ matrix.system }}
+          path: cache/
+
+  publish:
+    name: Publish Nix Binary Cache to GitHub Pages
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write # Deploy signed Nix binary cache to GitHub Pages
+      id-token: write # GitHub Pages OIDC attestation
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout mirror metadata
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Download cache slices
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: nix-cache-*
+          path: site
+          merge-multiple: true
+
+      - name: Finalize cache metadata
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          cat > site/nix-cache-info <<'INFO'
+          StoreDir: /nix/store
+          WantMassQuery: 1
+          Priority: 40
+          INFO
+          cp nix-cache-public.key site/nix-cache-public.key
+          printf '<!doctype html><title>ShakeMirror-NixBinCache</title><h1>ShakeMirror-NixBinCache (%s)</h1><p>Substituter: <code>https://leitwolf11.github.io/ShakeMirror-NixBinCache</code></p>\n' "$TAG" > site/index.html
+
+      - name: Configure Pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
