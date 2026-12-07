@@ -64,7 +64,7 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           NIX_KEY: ${{ secrets.NIX_SIGNING_PRIVATE_KEY }}
         run: |
-          OUT_PATH="$(nix build "github:Leitwolf11/ShakeWM/${TAG}#shakewm" --no-link --print-out-paths)"
+          OUT_PATH="$(nix build "github:Leitwolf11/ShakeWM/${TAG}#shakewm" --no-write-lock-file --no-link --print-out-paths)"
           printf "%s" "$NIX_KEY" > /tmp/nix-signing.key
           chmod 600 /tmp/nix-signing.key
           nix store sign --key-file /tmp/nix-signing.key "$OUT_PATH"
