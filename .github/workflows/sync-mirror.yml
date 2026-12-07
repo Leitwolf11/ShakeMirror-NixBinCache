@@ -67,9 +67,9 @@ jobs:
           OUT_PATH="$(nix build "github:Leitwolf11/ShakeWM/${TAG}#shakewm" --no-write-lock-file --no-link --print-out-paths)"
           printf "%s" "$NIX_KEY" > /tmp/nix-signing.key
           chmod 600 /tmp/nix-signing.key
-          nix store sign --key-file /tmp/nix-signing.key "$OUT_PATH"
+          nix store sign --recursive --key-file /tmp/nix-signing.key "$OUT_PATH"
           mkdir -p cache
-          nix copy --no-recursive --to "file://${PWD}/cache?compression=xz" "$OUT_PATH"
+          nix copy --to "file://${PWD}/cache?compression=xz" "$OUT_PATH"
           rm -f /tmp/nix-signing.key
 
       - name: Upload signed cache slice
